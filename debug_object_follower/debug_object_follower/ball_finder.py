@@ -5,8 +5,6 @@
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import CompressedImage, Image
-from geometry_msgs.msg import Point
-from std_msgs.msg import Header
 import cv2
 from cv_bridge import CvBridge
 import numpy as np
@@ -14,7 +12,7 @@ import math
 
 # Custom message for detected balls
 from geometry_msgs.msg import PointStamped
-from rclpy.qos import QoSProfile,QoSDurabilityPolicy,QoSReliabilityPolicy,QoSHistoryPolicy
+from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy, QoSHistoryPolicy
 
 class BallFinderNode(Node):
     def __init__(self):
@@ -46,21 +44,19 @@ class BallFinderNode(Node):
             10
         )
         
-        # Optional: Publish debug image
+        # Publish debug images
         self.debug_image_publisher = self.create_publisher(
             Image,
             '/ball_finder/debug_image',
             10
         )
-        
-        # Optional: Publish color filtered image for debugging
         self.filtered_image_publisher = self.create_publisher(
             Image,
             '/ball_finder/filtered_image',
             10
         )
         
-        # Global tracking variables
+        # Tracking variables
         self.tracked_circles = []
         self.next_id = 0
         self.frame_count = 0
@@ -140,15 +136,15 @@ class BallFinderNode(Node):
         # Convert to HSV for better color detection
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         
-        # Define color range for blue balls
+        # Define color range (HSV) for blue balls
         lower_blue = np.array([90, 50, 50])
         upper_blue = np.array([140, 255, 255])
         
-        # Create mask for blue color
+        # Create and apply mask for blue color
         mask = cv2.inRange(hsv, lower_blue, upper_blue)
-        
-        # Apply mask to original image
         filtered = cv2.bitwise_and(frame, frame, mask=mask)
+
+        # Convert to grayscale and apply Gaussian blur
         gray = cv2.cvtColor(filtered, cv2.COLOR_BGR2GRAY)
         smoothed = cv2.GaussianBlur(gray, (9, 9), 2)
         
@@ -203,13 +199,12 @@ class BallFinderNode(Node):
                 # Create PointStamped message
                 point_msg = PointStamped()
                 point_msg.header.stamp = stamp
-                point_msg.header.frame_id = "camera_frame"  # Change to your camera frame
+                point_msg.header.frame_id = "camera_frame" # Not important for now
                 point_msg.point.x = float(x)
                 point_msg.point.y = float(y)
-                point_msg.point.z = float(r)  # Using z for radius
-                
+                point_msg.point.z = float(r)  # Using z as the radius
+
                 self.ball_publisher.publish(point_msg)
-                
                 self.get_logger().info(f'Published ball {tracked["id"]} at ({x}, {y}) with radius {r}')
 
     def image_callback(self, msg):

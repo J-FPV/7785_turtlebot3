@@ -23,10 +23,10 @@ class RotateRobotNode(Node):
         self._vel_publish = self.create_publisher(Twist, '/cmd_vel', 5)
         
         # Robot control parameters
-        self.IMAGE_CENTER_X = 160       # Camera center
+        self.IMAGE_CENTER_X = 160       # Camera x center
         self.CENTER_TOLERANCE = 20      # Pixel tolerance for "centered"
-        self.MAX_ANGULAR_VEL = 0.8      # Maximum angular velocity (rad/s)
-        self.MIN_ANGULAR_VEL = 0.3      # Minimum angular velocity (rad/s)
+        self.MAX_ANGULAR_VEL = 2      # Maximum angular velocity (rad/s)
+        self.MIN_ANGULAR_VEL = 1      # Minimum angular velocity (rad/s)
         
         # Timer to stop robot if no ball detected for a while
         self.last_ball_time = self.get_clock().now()
@@ -49,9 +49,9 @@ class RotateRobotNode(Node):
         ball_radius = msg.point.z
         
         # Control robot rotation based on ball x position
-        self.control_robot_rotation(ball_x, ball_y, ball_radius)
+        self.control_robot_rotation(ball_x)
 
-    def control_robot_rotation(self, ball_x, ball_y, ball_radius):
+    def control_robot_rotation(self, ball_x):
         """Control robot rotation to center the ball in camera view"""
         twist_msg = Twist()
         
@@ -60,7 +60,6 @@ class RotateRobotNode(Node):
         
         # Check if ball is centered (within tolerance)
         if abs(error_x) <= self.CENTER_TOLERANCE:
-            # Ball is centered, stop rotation
             twist_msg.angular.z = 0.0
             self.get_logger().info(f'Ball is centered at x={ball_x:.0f}! Stopping rotation.')
         else:
