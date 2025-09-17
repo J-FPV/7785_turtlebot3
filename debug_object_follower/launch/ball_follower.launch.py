@@ -11,15 +11,15 @@ import os
 def generate_launch_description():
     
     # Include the camera_robot launch file
-    # camera_robot_launch = IncludeLaunchDescription(
-    #     PythonLaunchDescriptionSource([
-    #         PathJoinSubstitution([
-    #             FindPackageShare('turtlebot3_bringup'),
-    #             'launch',
-    #             'camera_robot.launch.py'
-    #         ])
-    #     ])
-    # )
+    camera_robot_launch = IncludeLaunchDescription(
+        PythonLaunchDescriptionSource([
+            PathJoinSubstitution([
+                FindPackageShare('turtlebot3_bringup'),
+                'launch',
+                'camera_robot.launch.py'
+            ])
+        ])
+    )
     
     # Ball finder node
     ball_finder_node = Node(
@@ -44,7 +44,7 @@ def generate_launch_description():
     )
     
     return LaunchDescription([
-        # camera_robot_launch,
+        camera_robot_launch,
         ball_finder_node,
         rotate_robot_node,
     ])

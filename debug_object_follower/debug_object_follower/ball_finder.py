@@ -14,6 +14,7 @@ import math
 
 # Custom message for detected balls
 from geometry_msgs.msg import PointStamped
+from rclpy.qos import QoSProfile,QoSDurabilityPolicy,QoSReliabilityPolicy,QoSHistoryPolicy
 
 class BallFinderNode(Node):
     def __init__(self):
@@ -22,12 +23,20 @@ class BallFinderNode(Node):
         # ROS2 setup
         self.bridge = CvBridge()
         
+        # QoS profile
+        custom_qos_profile=QoSProfile(
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+            history=QoSHistoryPolicy.KEEP_LAST,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            depth=1
+        )
+
         # Subscribers
         self.image_subscription = self.create_subscription(
             CompressedImage,
             '/image_raw/compressed',  # Change this to your camera topic
             self.image_callback,
-            10
+            custom_qos_profile
         )
         
         # Publishers
