@@ -39,12 +39,6 @@ class DetectObjectNode(Node):
             custom_qos_profile
         )
         
-        self.debug_image_publisher = self.create_publisher(
-            Image,
-            '/debug/detected_objects',
-            custom_qos_profile
-        )
-        
         # Camera parameters
         self.image_width = 320
         self.image_height = 240
@@ -64,6 +58,10 @@ class DetectObjectNode(Node):
         self.RADIUS_THRESHOLD = 30
         
         self.get_logger().info('Detect Object Node initialized')
+
+    def __del__(self):
+        """Cleanup OpenCV windows when node is destroyed"""
+        cv2.destroyAllWindows()
 
     def calculate_matching_error(self, circle1, circle2):
         """Calculate matching error between two circles"""
@@ -140,31 +138,61 @@ class DetectObjectNode(Node):
         # Define color range (HSV) for blue objects
         lower_blue = np.array([80, 30, 30])
         upper_blue = np.array([150, 255, 255])
-        
+
+
+        lower_blue = np.array([25, 80, 0])
+        upper_blue = np.array([150, 255, 255])
+    
         # Create and apply mask for blue color
         mask = cv2.inRange(hsv, lower_blue, upper_blue)
         filtered = cv2.bitwise_and(frame, frame, mask=mask)
+
+        # Visualize HSV filtered images in OpenCV windows
+        # cv2.imshow('Original Frame', frame)
+        cv2.imshow('HSV', hsv)
+        cv2.imshow('HSV Filtered', filtered)
+        cv2.waitKey(1)  # Non-blocking wait for key press
 
         # Convert to grayscale and apply Gaussian blur
         gray = cv2.cvtColor(filtered, cv2.COLOR_BGR2GRAY)
         smoothed = cv2.GaussianBlur(gray, (9, 9), 2)
         
+        # Visualize preprocessing steps
+        # cv2.imshow('Smoothed (Pre-HoughCircles)', smoothed)
+        
         # Detect circles using HoughCircles
+        # Lowered thresholds for more sensitive detection
         circles = cv2.HoughCircles(
             smoothed,
             cv2.HOUGH_GRADIENT,
-            dp=0.7,
-            minDist=50,
-            param1=70,
-            param2=40,
-            minRadius=0,
+            dp=0.8,        # Slightly higher for faster processing
+            minDist=40,    # Reduced to allow closer circles
+            param1=50,     # LOWERED: More sensitive edge detection
+            param2=25,     # LOWERED: More permissive circle detection
+            minRadius=10,  # Set minimum size to avoid tiny false positives
             maxRadius=200,
         )
         
         detected_circles = []
+        # Create visualization of HoughCircles detection
+        hough_visualization = cv2.cvtColor(smoothed, cv2.COLOR_GRAY2BGR)
+        
         if circles is not None:
             circles = np.round(circles[0, :]).astype("int")
             detected_circles = [(x, y, r) for x, y, r in circles]
+            
+            # Draw detected circles on visualization
+            for x, y, r in circles:
+                # Draw circle outline
+                cv2.circle(hough_visualization, (x, y), r, (0, 255, 0), 2)
+                # Draw center point
+                cv2.circle(hough_visualization, (x, y), 3, (0, 0, 255), -1)
+                # Add radius text
+                cv2.putText(hough_visualization, f'r={r}', (x - 10, y - r - 5),
+                           cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 0), 1)
+        
+        # Show HoughCircles detection result
+        cv2.imshow('HoughCircles Detection', hough_visualization)
         
         self.update_tracking(detected_circles)
         
@@ -203,8 +231,8 @@ class DetectObjectNode(Node):
         
         self.bearing_publisher.publish(bearing_msg)
 
-    def publish_debug_image(self, original_frame):
-        """Publish debug visualization image with detected circles"""
+    def show_debug_image(self, original_frame):
+        """Show debug visualization image with detected circles in CV2 window"""
         debug_frame = original_frame.copy()
         
         # Draw all tracked circles
@@ -242,12 +270,8 @@ class DetectObjectNode(Node):
         cv2.putText(debug_frame, info_text, (10, 20),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         
-        # Convert to uncompressed image message and publish
-        try:
-            debug_msg = self.bridge.cv2_to_imgmsg(debug_frame, encoding='bgr8')
-            self.debug_image_publisher.publish(debug_msg)
-        except Exception as e:
-            self.get_logger().error(f'Error publishing debug image: {str(e)}')
+        # Display debug image in CV2 window
+        cv2.imshow('Debug - Tracked Objects', debug_frame)
 
     def image_callback(self, msg):
         """Process incoming image and detect objects"""
@@ -255,7 +279,7 @@ class DetectObjectNode(Node):
             cv_image = self.bridge.compressed_imgmsg_to_cv2(msg, "bgr8")
             detected_circles = self.detect_objects(cv_image)
             self.publish_bearing()
-            self.publish_debug_image(cv_image)
+            self.show_debug_image(cv_image)
             
             # Log detection stats
             stable_count = sum(1 for t in self.tracking_circles if t['confidence'] >= self.CONFIDENCE_THRESHOLD)
@@ -275,6 +299,7 @@ def main(args=None):
     except KeyboardInterrupt:
         pass
     finally:
+        cv2.destroyAllWindows()  # Cleanup OpenCV windows
         detect_object_node.destroy_node()
         rclpy.shutdown()
 

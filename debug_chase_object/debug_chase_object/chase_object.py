@@ -11,6 +11,34 @@ import math
 from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy, QoSHistoryPolicy
 
 
+class LowPassFilter:
+    """Simple first-order low-pass filter"""
+    def __init__(self, alpha=0.7):
+        """
+        Initialize low-pass filter
+        alpha: filter coefficient (0 < alpha <= 1)
+               alpha = 1: no filtering (pass through)
+               alpha close to 0: heavy filtering (slow response)
+        """
+        self.alpha = alpha
+        self.filtered_value = 0.0
+        self.initialized = False
+    
+    def update(self, new_value):
+        """Update filter with new value"""
+        if not self.initialized:
+            self.filtered_value = new_value
+            self.initialized = True
+        else:
+            self.filtered_value = self.alpha * new_value + (1 - self.alpha) * self.filtered_value
+        return self.filtered_value
+    
+    def reset(self):
+        """Reset filter state"""
+        self.filtered_value = 0.0
+        self.initialized = False
+
+
 class PIDController:
     """Simple PID Controller implementation"""
     def __init__(self, kp, ki, kd, output_min=-1.0, output_max=1.0):
@@ -100,21 +128,25 @@ class ChaseObjectNode(Node):
         # PID Controllers
         # Angular PID (for rotation control)
         self.angular_pid = PIDController(
-            kp=0.1,
+            kp=6,
             ki=0.0,
-            kd=0.05,
-            output_min=-2,
-            output_max=2
+            kd=0.0,
+            output_min=-4,
+            output_max=4
         )
         
         # Distance PID (for linear control)
         self.distance_pid = PIDController(
-            kp=0.1,
-            ki=0.00,
-            kd=0.1,
-            output_min=-0.5,
-            output_max=0.5
+            kp=1,
+            ki=0.0,
+            kd=0.0,
+            output_min=-1,
+            output_max=1
         )
+        
+        # Low-pass filters for smoothing sensor data
+        self.angular_error_filter = LowPassFilter(alpha=0.8)
+        self.distance_error_filter = LowPassFilter(alpha=0.8)
         
         # State variables
         self.current_angular_error = None
@@ -138,34 +170,34 @@ class ChaseObjectNode(Node):
         self.get_logger().info(f'Distance PID: Kp={self.distance_pid.kp}, Ki={self.distance_pid.ki}, Kd={self.distance_pid.kd}')
 
     def angular_error_callback(self, msg):
-        """Store angular error data"""
-        # Store NaN as None, otherwise store the value
-        self.current_angular_error = msg.data if not math.isnan(msg.data) else None
-        self.get_logger().debug(f'Received angular error: {self.current_angular_error}')
+        """Store angular error data with filtering"""
+        # Use 0.0 for invalid/NaN values, otherwise use the received value
+        raw_value = 0.0 if math.isnan(msg.data) else msg.data
+        
+        # Apply low-pass filter
+        filtered_value = self.angular_error_filter.update(raw_value)
+        self.current_angular_error = filtered_value
+        
+        self.get_logger().debug(f'Angular error - Raw: {raw_value:.3f}, Filtered: {filtered_value:.3f}')
 
     def distance_error_callback(self, msg):
-        """Store distance error data"""
-        # Store NaN as None, otherwise store the value
-        self.current_distance_error = msg.data if not math.isnan(msg.data) else None
-        self.get_logger().debug(f'Received distance error: {self.current_distance_error}')
+        """Store distance error data with filtering"""
+        # Use 0.0 for invalid/NaN values, otherwise use the received value
+        raw_value = 0.0 if math.isnan(msg.data) else msg.data
+        
+        # Apply low-pass filter
+        filtered_value = self.distance_error_filter.update(raw_value)
+        self.current_distance_error = filtered_value
+        
+        self.get_logger().debug(f'Distance error - Raw: {raw_value:.3f}, Filtered: {filtered_value:.3f}')
 
     def control_loop(self):
         """Timer-based control loop running at 20Hz"""
         current_time = time.time()
         
-        # Get current measurements and reset to None after use
-        angular_error = self.current_angular_error
-        distance_error = self.current_distance_error
-        
-        # Reset measurements to None after reading
-        self.current_angular_error = None
-        self.current_distance_error = None
-        
-        # Treat None measurements as 0 (no error/stop signal)
-        if angular_error is None:
-            angular_error = 0.0
-        if distance_error is None:
-            distance_error = 0.0
+        # Get current filtered measurements (already processed by filters)
+        angular_error = self.current_angular_error if self.current_angular_error is not None else 0.0
+        distance_error = self.current_distance_error if self.current_distance_error is not None else 0.0
             
         try:
             # Update PID controllers
@@ -178,7 +210,7 @@ class ChaseObjectNode(Node):
             
             # Angular control (rotation to face the object)
             if abs(angular_error) > self.angular_error_threshold:
-                angular_velocity = -angular_output  # Negative because we want to turn towards the object
+                angular_velocity = angular_output  # Negative because we want to turn towards the object
             
             # Distance control (move forward/backward to maintain target distance)
             if abs(distance_error) > self.distance_error_threshold:
