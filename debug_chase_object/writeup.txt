@@ -1,0 +1,6 @@
+1. Sampling time: 0.05s. If too slow, the robot may not respond quickly enough to changes in the object's position. If too fast, the computation resources will be wasted on the old information
+2. Two P controllers. No need for integral part because the resistance is minimal, no need for derivative part because the noise is minimal.
+3. There is a low level PID controller in motor. Even if there are some disturbances, the internal PID controller will use integral part to compensate.
+4. The unstable behaviors include the oscillation, the overshoot, the divergence, etc. If the robot is unstable, it might not able to orientate itself to the target object, or it might move back and forth without settling down.
+5. When getting the bearing of the object, we fetch a small range of laser scan data around the center of the detected object (~5.8 degrees), and take the median of the valid distances. Then calculate the angular error and distance error towards the target (0 degrees and 0.53m). 
+    Use two P controllers to compute the angular and linear velocities. And only use the linear velocity when the angular error is small enough (within 0.5 radian).
