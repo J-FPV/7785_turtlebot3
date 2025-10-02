@@ -4,7 +4,7 @@
 
 import rclpy
 from rclpy.node import Node
-from sensor_msgs.msg import CompressedImage
+from sensor_msgs.msg import CompressedImage, Image
 from std_msgs.msg import Float32
 import cv2
 from cv_bridge import CvBridge
@@ -39,6 +39,12 @@ class DetectObjectNode(Node):
             custom_qos_profile
         )
         
+        self.debug_image_publisher = self.create_publisher(
+            Image,
+            '/debug/detected_objects',
+            custom_qos_profile
+        )
+        
         # Camera parameters
         self.image_width = 320
         self.image_height = 240
@@ -53,7 +59,7 @@ class DetectObjectNode(Node):
         self.CONFIDENCE_THRESHOLD = 5
         self.MAX_CONFIDENCE = 15
         self.CONFIDENCE_INCREASE = 1.0
-        self.CONFIDENCE_DECREASE = 1.5
+        self.CONFIDENCE_DECREASE = 1.0
         self.DISTANCE_THRESHOLD = 50
         self.RADIUS_THRESHOLD = 30
         
@@ -132,8 +138,8 @@ class DetectObjectNode(Node):
         hsv = cv2.cvtColor(frame, cv2.COLOR_BGR2HSV)
         
         # Define color range (HSV) for blue objects
-        lower_blue = np.array([90, 50, 50])
-        upper_blue = np.array([140, 255, 255])
+        lower_blue = np.array([80, 30, 30])
+        upper_blue = np.array([150, 255, 255])
         
         # Create and apply mask for blue color
         mask = cv2.inRange(hsv, lower_blue, upper_blue)
@@ -172,7 +178,7 @@ class DetectObjectNode(Node):
         return bearing_angle
 
     def publish_bearing(self):
-        """Publish bearing of the most confident detected object"""
+        """Publish bearing of the most confident detected object, or 0 if none"""
         # Find the most confident tracked object
         best_track = None
         best_confidence = 0
@@ -183,14 +189,65 @@ class DetectObjectNode(Node):
                 best_confidence = tracked['confidence']
                 best_track = tracked
         
+        bearing_msg = Float32()
+        
         if best_track is not None:
             x, y, r = best_track['circle']
             bearing = self.pixel_to_bearing(x)
-            bearing_msg = Float32()
             bearing_msg.data = bearing
-            self.bearing_publisher.publish(bearing_msg)
-            
             self.get_logger().info(f'Published bearing: {bearing:.3f} rad ({math.degrees(bearing):.1f} deg) for object at pixel ({x}, {y})')
+        else:
+            # No object detected - publish 0
+            bearing_msg.data = 0.0
+            self.get_logger().debug('No confident object detected - published bearing: 0.0')
+        
+        self.bearing_publisher.publish(bearing_msg)
+
+    def publish_debug_image(self, original_frame):
+        """Publish debug visualization image with detected circles"""
+        debug_frame = original_frame.copy()
+        
+        # Draw all tracked circles
+        for tracked in self.tracking_circles:
+            x, y, r = tracked['circle']
+            confidence = tracked['confidence']
+            
+            # Choose color based on confidence
+            if confidence >= self.CONFIDENCE_THRESHOLD:
+                # Green for confident detections
+                color = (0, 255, 0)
+                thickness = 3
+            else:
+                # Yellow for low confidence detections
+                color = (0, 255, 255)
+                thickness = 2
+            
+            # Draw circle
+            cv2.circle(debug_frame, (int(x), int(y)), int(r), color, thickness)
+            
+            # Draw center point
+            cv2.circle(debug_frame, (int(x), int(y)), 3, color, -1)
+            
+            # Add text with ID and confidence
+            text = f"ID:{tracked['id']} C:{confidence:.1f}"
+            cv2.putText(debug_frame, text, (int(x) - 30, int(y) - r - 10),
+                       cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+        
+        # Draw center line for bearing reference
+        center_x = self.image_width // 2
+        cv2.line(debug_frame, (center_x, 0), (center_x, self.image_height), (255, 0, 0), 1)
+        
+        # Add frame info
+        info_text = f"Frame: {self.frame_count}, Tracked: {len(self.tracking_circles)}"
+        cv2.putText(debug_frame, info_text, (10, 20),
+                   cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+        
+        # Convert to uncompressed image message and publish
+        try:
+            debug_msg = self.bridge.cv2_to_imgmsg(debug_frame, encoding='bgr8')
+            self.debug_image_publisher.publish(debug_msg)
+        except Exception as e:
+            self.get_logger().error(f'Error publishing debug image: {str(e)}')
 
     def image_callback(self, msg):
         """Process incoming image and detect objects"""
@@ -198,6 +255,7 @@ class DetectObjectNode(Node):
             cv_image = self.bridge.compressed_imgmsg_to_cv2(msg, "bgr8")
             detected_circles = self.detect_objects(cv_image)
             self.publish_bearing()
+            self.publish_debug_image(cv_image)
             
             # Log detection stats
             stable_count = sum(1 for t in self.tracking_circles if t['confidence'] >= self.CONFIDENCE_THRESHOLD)

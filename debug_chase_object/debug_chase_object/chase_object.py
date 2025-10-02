@@ -7,6 +7,9 @@ from rclpy.node import Node
 from std_msgs.msg import Float32
 from geometry_msgs.msg import Twist
 import time
+import math
+from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy, QoSHistoryPolicy
+
 
 class PIDController:
     """Simple PID Controller implementation"""
@@ -64,21 +67,27 @@ class PIDController:
 
 class ChaseObjectNode(Node):
     def __init__(self):
-        super().__init__('chase_object_node')
+        super().__init__('chase_object_node')        
+        custom_qos_profile = QoSProfile(
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+            history=QoSHistoryPolicy.KEEP_LAST,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            depth=1
+        )
         
         # Subscribers
         self.angular_error_subscription = self.create_subscription(
             Float32,
             '/object/angular_error',
             self.angular_error_callback,
-            10
+            custom_qos_profile
         )
         
         self.distance_error_subscription = self.create_subscription(
             Float32,
             '/object/distance_error',
             self.distance_error_callback,
-            10
+            custom_qos_profile
         )
         
         # Publisher
@@ -91,8 +100,8 @@ class ChaseObjectNode(Node):
         # PID Controllers
         # Angular PID (for rotation control)
         self.angular_pid = PIDController(
-            kp=1.0,
-            ki=0.1,
+            kp=0.1,
+            ki=0.0,
             kd=0.05,
             output_min=-2,
             output_max=2
@@ -100,8 +109,8 @@ class ChaseObjectNode(Node):
         
         # Distance PID (for linear control)
         self.distance_pid = PIDController(
-            kp=0.5,
-            ki=0.05,
+            kp=0.1,
+            ki=0.00,
             kd=0.1,
             output_min=-0.5,
             output_max=0.5
@@ -129,35 +138,56 @@ class ChaseObjectNode(Node):
         self.get_logger().info(f'Distance PID: Kp={self.distance_pid.kp}, Ki={self.distance_pid.ki}, Kd={self.distance_pid.kd}')
 
     def angular_error_callback(self, msg):
-        self.current_angular_error = msg.data
-        self.get_logger().debug(f'Received angular error: {self.current_angular_error:.3f} rad')
+        """Store angular error data"""
+        # Store NaN as None, otherwise store the value
+        self.current_angular_error = msg.data if not math.isnan(msg.data) else None
+        self.get_logger().debug(f'Received angular error: {self.current_angular_error}')
 
     def distance_error_callback(self, msg):
-        self.current_distance_error = msg.data
-        self.get_logger().debug(f'Received distance error: {self.current_distance_error:.3f} m')
+        """Store distance error data"""
+        # Store NaN as None, otherwise store the value
+        self.current_distance_error = msg.data if not math.isnan(msg.data) else None
+        self.get_logger().debug(f'Received distance error: {self.current_distance_error}')
 
     def control_loop(self):
+        """Timer-based control loop running at 20Hz"""
         current_time = time.time()
+        
+        # Get current measurements and reset to None after use
+        angular_error = self.current_angular_error
+        distance_error = self.current_distance_error
+        
+        # Reset measurements to None after reading
+        self.current_angular_error = None
+        self.current_distance_error = None
+        
+        # Treat None measurements as 0 (no error/stop signal)
+        if angular_error is None:
+            angular_error = 0.0
+        if distance_error is None:
+            distance_error = 0.0
+            
         try:
-            angular_output = self.angular_pid.update(self.current_angular_error, current_time)
-            distance_output = self.distance_pid.update(self.current_distance_error, current_time)
+            # Update PID controllers
+            angular_output = self.angular_pid.update(angular_error, current_time)
+            distance_output = self.distance_pid.update(distance_error, current_time)
             
             # Apply control logic
             linear_velocity = 0.0
             angular_velocity = 0.0
             
             # Angular control (rotation to face the object)
-            if abs(self.current_angular_error) > self.angular_error_threshold:
+            if abs(angular_error) > self.angular_error_threshold:
                 angular_velocity = -angular_output  # Negative because we want to turn towards the object
             
             # Distance control (move forward/backward to maintain target distance)
-            if abs(self.current_distance_error) > self.distance_error_threshold:
+            if abs(distance_error) > self.distance_error_threshold:
                 # Only move forward/backward if we're reasonably aligned with the object
-                if abs(self.current_angular_error) < 0.5:  # About 30 degrees
+                if abs(angular_error) < 0.5:  # About 30 degrees
                     linear_velocity = distance_output
                     
                     # Safety check: don't move forward if too close
-                    if (self.current_distance_error < -self.min_distance_for_movement and 
+                    if (distance_error < -self.min_distance_for_movement and 
                         linear_velocity > 0):
                         linear_velocity = 0.0
             
@@ -175,8 +205,8 @@ class ChaseObjectNode(Node):
                 self.get_logger().info(
                     f'Control output - Linear: {linear_velocity:.3f} m/s, '
                     f'Angular: {angular_velocity:.3f} rad/s '
-                    f'(Errors - Angular: {self.current_angular_error:.3f} rad, '
-                    f'Distance: {self.current_distance_error:.3f} m)'
+                    f'(Errors - Angular: {angular_error:.3f} rad, '
+                    f'Distance: {distance_error:.3f} m)'
                 )
             
         except Exception as e:

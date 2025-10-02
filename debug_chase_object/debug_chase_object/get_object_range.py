@@ -27,7 +27,7 @@ class GetObjectRangeNode(Node):
             LaserScan,
             '/scan',
             self.scan_callback,
-            10,
+            custom_qos_profile
         )
         
         self.bearing_subscription = self.create_subscription(
@@ -51,104 +51,105 @@ class GetObjectRangeNode(Node):
         # State variables
         self.current_bearing = None
         self.current_scan = None
-        self.target_distance = 0.30  # Target distance to maintain (meters)
         
-        # Filter parameters
-        self.distance_filter = deque(maxlen=5)  # Moving average filter
-        self.angular_filter = deque(maxlen=3)   # Moving average filter
-        
-        # Bearing search parameters
-        self.bearing_search_width = math.radians(10)  # Search width around bearing
-        self.min_distance = 0.1  # Minimum valid distance (meters)
-        self.max_distance = 3.0  # Maximum valid distance (meters)
+        # LiDAR parameters
+        self.min_distance = 0.05  # Minimum valid distance (meters)
+        self.max_distance = 8.0  # Maximum valid distance (meters)
+
+        self.target_distance = 0.4
         
         self.get_logger().info('Get Object Range Node initialized')
 
     def bearing_callback(self, msg):
-        self.current_bearing = msg.data
-        self.get_logger().info(f'Received bearing: {self.current_bearing:.3f} rad ({math.degrees(self.current_bearing):.1f} deg)')
+        """Store the latest bearing data and publish sensor data"""
+        # Store 0 as None to indicate no object detected
+        self.current_bearing = msg.data if msg.data != 0.0 else None
         
-        # Process range calculation if we have both bearing and scan data
-        if self.current_scan is not None:
-            self.calculate_and_publish_errors()
-
+        # Publish sensor data when bearing is updated
+        self.publish_sensor_data()
+        
     def scan_callback(self, msg):
-        """Update the current laser scan data"""
+        """Store the latest laser scan data and publish sensor data"""
         self.current_scan = msg
         
-        # Process range calculation if we have both bearing and scan data
+        # Publish sensor data when scan is updated (only if we have bearing data)
         if self.current_bearing is not None:
-            self.calculate_and_publish_errors()
+            self.publish_sensor_data()
 
     def get_distance_at_bearing(self, bearing, scan_msg: LaserScan):
-        """Get distance measurement at specific bearing - read exact index"""
+        """Get distance measurement at specific bearing - use median of small range"""
         # Calculate the index corresponding to the bearing
         if bearing >= 0:
             center_index = int((bearing - scan_msg.angle_min) / scan_msg.angle_increment)
         else:
             center_index = int((bearing + 2 * math.pi - scan_msg.angle_min) / scan_msg.angle_increment)
         
-        # Clamp index to valid range
+        # Clamp center index to valid range
         center_index = max(0, min(center_index, len(scan_msg.ranges) - 1))
         
-        # Get the distance at this exact index
-        distance = scan_msg.ranges[center_index]
+        # Define range around center index (e.g., ±2 indices for small range)
+        range_size = 2
+        start_index = max(0, center_index - range_size)
+        end_index = min(len(scan_msg.ranges), center_index + range_size + 1)
         
-        # Check if distance is valid
-        if (math.isnan(distance) or 
-            math.isinf(distance) or 
-            distance < self.min_distance or 
-            distance > self.max_distance):
+        # Get distances in the range
+        distances_in_range = []
+        for i in range(start_index, end_index):
+            distance = scan_msg.ranges[i]
+            # Only include valid distances
+            if (not math.isnan(distance) and 
+                not math.isinf(distance) and 
+                distance >= self.min_distance and 
+                distance <= self.max_distance):
+                distances_in_range.append(distance)
+        
+        # Return None if no valid distances found
+        if len(distances_in_range) == 0:
             return None
         
-        return distance
+        # Return median of valid distances
+        distances_in_range.sort()
+        median_distance = distances_in_range[len(distances_in_range) // 2]
+        
+        return median_distance
 
-    def apply_distance_filter(self, distance):
-        """Apply moving average filter to distance measurement"""
-        self.distance_filter.append(distance)
-        return sum(self.distance_filter) / len(self.distance_filter)
-
-    def apply_angular_filter(self, angular_error):
-        """Apply moving average filter to angular error"""
-        self.angular_filter.append(angular_error)
-        return sum(self.angular_filter) / len(self.angular_filter)
-
-    def calculate_and_publish_errors(self):
-        """Calculate and publish angular and distance errors"""
-        try:
-            raw_distance = self.get_distance_at_bearing(self.current_bearing, self.current_scan)
+    def publish_sensor_data(self):
+        """Publish the latest sensor data as errors"""
+        # If no bearing data, publish None (represented as NaN)
+        if self.current_bearing is None:
+            angular_error_msg = Float32()
+            angular_error_msg.data = float('nan')  # Use NaN to represent None
+            self.angular_error_publisher.publish(angular_error_msg)
             
-            if raw_distance is None:
-                self.get_logger().warn(f'No valid distance found at bearing {self.current_bearing:.3f} rad')
-                return
+            distance_error_msg = Float32()
+            distance_error_msg.data = float('nan')  # Use NaN to represent None
+            self.distance_error_publisher.publish(distance_error_msg)
             
-            # Apply distance filtering
-            filtered_distance = self.apply_distance_filter(raw_distance)
+            self.get_logger().debug('No bearing data - published NaN for both errors')
+            return
+        
+        # Calculate distance at bearing
+        distance = None
+        if self.current_scan is not None:
+            distance = self.get_distance_at_bearing(self.current_bearing, self.current_scan)
             
-            # Calculate distance error (positive = too far, negative = too close)
-            distance_error = filtered_distance - self.target_distance
-            
-            # Calculate angular error (the bearing itself is the angular error)
-            # Positive = object is to the left, negative = object is to the right
-            angular_error = self.apply_angular_filter(self.current_bearing)
-            
-            # Publish angular error
-            angular_msg = Float32()
-            angular_msg.data = angular_error
-            self.angular_error_publisher.publish(angular_msg)
-            
-            # Publish distance error
-            distance_msg = Float32()
-            distance_msg.data = distance_error
-            self.distance_error_publisher.publish(distance_msg)
-            
-            self.get_logger().info(
-                f'Published errors - Angular: {angular_error:.3f} rad ({math.degrees(angular_error):.1f} deg), '
-                f'Distance: {distance_error:.3f} m (measured: {filtered_distance:.3f} m, target: {self.target_distance:.3f} m)'
-            )
-            
-        except Exception as e:
-            self.get_logger().error(f'Error calculating errors: {str(e)}')
+        # Publish angular error (bearing itself)
+        angular_error_msg = Float32()
+        angular_error_msg.data = self.current_bearing
+        self.angular_error_publisher.publish(angular_error_msg)
+        
+        # Publish distance error
+        distance_error_msg = Float32()
+        if distance is not None:
+            distance_error_msg.data = distance - self.target_distance
+        else:
+            distance_error_msg.data = float('nan')  # Use NaN when no valid distance
+        self.distance_error_publisher.publish(distance_error_msg)
+        
+        self.get_logger().debug(
+            f'Published sensor data - Angular: {self.current_bearing:.3f} rad, '
+            f'Distance: {distance if distance is not None else "None"} m'
+        )
 
 def main(args=None):
     rclpy.init(args=args)
