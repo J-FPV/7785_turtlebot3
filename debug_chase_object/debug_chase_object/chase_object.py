@@ -91,19 +91,19 @@ class ChaseObjectNode(Node):
         # PID Controllers
         # Angular PID (for rotation control)
         self.angular_pid = PIDController(
-            kp=1.0,    # Proportional gain for angular control
-            ki=0.1,    # Integral gain for angular control
-            kd=0.05,   # Derivative gain for angular control
-            output_min=-1.5,  # Maximum angular velocity (rad/s)
-            output_max=1.5
+            kp=1.0,
+            ki=0.1,
+            kd=0.05,
+            output_min=-2,
+            output_max=2
         )
         
         # Distance PID (for linear control)
         self.distance_pid = PIDController(
-            kp=0.5,    # Proportional gain for distance control
-            ki=0.05,   # Integral gain for distance control
-            kd=0.1,    # Derivative gain for distance control
-            output_min=-0.5,  # Maximum linear velocity (m/s)
+            kp=0.5,
+            ki=0.05,
+            kd=0.1,
+            output_min=-0.5,
             output_max=0.5
         )
         
@@ -122,34 +122,23 @@ class ChaseObjectNode(Node):
         self.distance_error_threshold = 0.05  # Stop moving when error is small (m)
         
         # Timer for control loop
-        self.control_timer = self.create_timer(0.1, self.control_loop)  # 10 Hz control loop
+        self.control_timer = self.create_timer(0.05, self.control_loop)  # 20 Hz control loop
         
         self.get_logger().info('Chase Object Node initialized')
         self.get_logger().info(f'Angular PID: Kp={self.angular_pid.kp}, Ki={self.angular_pid.ki}, Kd={self.angular_pid.kd}')
         self.get_logger().info(f'Distance PID: Kp={self.distance_pid.kp}, Ki={self.distance_pid.ki}, Kd={self.distance_pid.kd}')
 
     def angular_error_callback(self, msg):
-        """Update angular error from ranging node"""
         self.current_angular_error = msg.data
         self.get_logger().debug(f'Received angular error: {self.current_angular_error:.3f} rad')
 
     def distance_error_callback(self, msg):
-        """Update distance error from ranging node"""
         self.current_distance_error = msg.data
         self.get_logger().debug(f'Received distance error: {self.current_distance_error:.3f} m')
 
     def control_loop(self):
-        """Main control loop executed at regular intervals"""
         current_time = time.time()
-        
-        # Check if we have both error measurements
-        if self.current_angular_error is None or self.current_distance_error is None:
-            # Stop the robot if we don't have valid measurements
-            self.publish_cmd_vel(0.0, 0.0)
-            return
-        
         try:
-            # Update PID controllers
             angular_output = self.angular_pid.update(self.current_angular_error, current_time)
             distance_output = self.distance_pid.update(self.current_distance_error, current_time)
             
