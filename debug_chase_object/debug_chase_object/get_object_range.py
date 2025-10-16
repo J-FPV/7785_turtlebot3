@@ -56,7 +56,7 @@ class GetObjectRangeNode(Node):
         self.min_distance = 0.05  # Minimum valid distance (meters)
         self.max_distance = 8.0  # Maximum valid distance (meters)
 
-        self.target_distance = 0.4
+        self.target_distance = 0.53
         
         self.get_logger().info('Get Object Range Node initialized')
 
