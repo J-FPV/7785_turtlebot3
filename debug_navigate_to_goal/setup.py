@@ -25,6 +25,7 @@ setup(
     entry_points={
         'console_scripts': [
             'get_object_range = debug_navigate_to_goal.get_object_range:main',
+            'go_to_goal = debug_navigate_to_goal.go_to_goal:main',
         ],
     },
 )
