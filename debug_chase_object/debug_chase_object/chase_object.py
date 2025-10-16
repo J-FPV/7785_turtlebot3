@@ -121,11 +121,6 @@ class ChaseObjectNode(Node):
         self.current_distance_error = None
         self.last_update_time = None
         
-        # Safety parameters
-        self.max_linear_velocity = 0.3   # Maximum forward/backward velocity (m/s)
-        self.max_angular_velocity = 1.0  # Maximum rotational velocity (rad/s)
-        self.min_distance_for_movement = 0.2  # Minimum distance before stopping (m)
-        
         # Control parameters
         self.angular_error_threshold = 0.05  # Stop rotating when error is small (rad)
         self.distance_error_threshold = 0.05  # Stop moving when error is small (m)
@@ -178,24 +173,13 @@ class ChaseObjectNode(Node):
             
             # Angular control (rotation to face the object)
             if abs(angular_error) > self.angular_error_threshold:
-                angular_velocity = -angular_output  # Negative because we want to turn towards the object
+                angular_velocity = angular_output
             
             # Distance control (move forward/backward to maintain target distance)
             if abs(distance_error) > self.distance_error_threshold:
                 # Only move forward/backward if we're reasonably aligned with the object
-                if abs(angular_error) < 0.5:  # About 30 degrees
+                if abs(angular_error) < 0.2:
                     linear_velocity = distance_output
-                    
-                    # Safety check: don't move forward if too close
-                    if (distance_error < -self.min_distance_for_movement and 
-                        linear_velocity > 0):
-                        linear_velocity = 0.0
-            
-            # Apply velocity limits
-            linear_velocity = max(-self.max_linear_velocity, 
-                                min(self.max_linear_velocity, linear_velocity))
-            angular_velocity = max(-self.max_angular_velocity, 
-                                 min(self.max_angular_velocity, angular_velocity))
             
             # Publish velocity command
             self.publish_cmd_vel(linear_velocity, angular_velocity)
