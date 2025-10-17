@@ -4,6 +4,7 @@ import rclpy
 from rclpy.node import Node
 from nav_msgs.msg import Odometry
 from geometry_msgs.msg import Twist, Point, PolygonStamped
+from visualization_msgs.msg import Marker
 import math
 import numpy as np
 
@@ -23,6 +24,19 @@ class GoToGoalNode(Node):
             '/cmd_vel',
             10
         )
+
+        # Marker publishers for nearest point and nearest edge (in robot frame: base_scan)
+        self.point_marker_publisher = self.create_publisher(
+            Marker,
+            '/nearest_point_marker',
+            10
+        )
+
+        self.edge_marker_publisher = self.create_publisher(
+            Marker,
+            '/nearest_edge_marker',
+            10
+        )
         
         self.polygon_subscription = self.create_subscription(
             PolygonStamped,
@@ -32,9 +46,9 @@ class GoToGoalNode(Node):
         )
         
         self.waypoints = [
-            [0.5, 0.0],
-            [0.5, 0.4],
-            [0.0, 0.4]
+            [1.5, 0.0],
+            [1.5, 1.4],
+            [0.0, 1.4]
         ]
         
         self.current_waypoint_index = 0
@@ -57,14 +71,14 @@ class GoToGoalNode(Node):
         self.obstacle_distance = float('inf')
 
         # State transition parameters
-        self.safety_distance = 0.20
+        self.safety_distance = 0.22
         self.epsilon = 0.08
         self.state = "GoToGoal"
         self.follow_wall_direction = None
 
         # Control parameters
         self.kp_linear = 1.0
-        self.kp_angular = 3.0
+        self.kp_angular = 2.0
         self.timer = self.create_timer(0.2, self.control_loop)
         
         self.get_logger().info('Go to Goal Node initialized')
@@ -98,7 +112,98 @@ class GoToGoalNode(Node):
 
     def polygon_callback(self, msg):
         self.obstacle_polygon = msg
-        self.process_obstacle_polygon()
+
+    def create_point_marker(self, point, marker_id=0):
+        m = Marker()
+        m.header.frame_id = 'base_scan'
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.ns = 'nearest_point'
+        m.id = marker_id
+        m.type = Marker.SPHERE
+        m.action = Marker.ADD
+        m.pose.position.x = float(point[0])
+        m.pose.position.y = float(point[1])
+        m.pose.position.z = 0.0
+        m.pose.orientation.w = 1.0
+        m.scale.x = 0.06
+        m.scale.y = 0.06
+        m.scale.z = 0.06
+        m.color.r = 1.0
+        m.color.g = 0.0
+        m.color.b = 0.0
+        m.color.a = 1.0
+        return m
+
+    def create_edge_marker(self, a, b, marker_id=1):
+        m = Marker()
+        m.header.frame_id = 'base_scan'
+        m.header.stamp = self.get_clock().now().to_msg()
+        m.ns = 'nearest_edge'
+        m.id = marker_id
+        m.type = Marker.LINE_STRIP
+        m.action = Marker.ADD
+        # two points for the segment
+        p1 = Point()
+        p1.x = float(a[0])
+        p1.y = float(a[1])
+        p1.z = 0.0
+        p2 = Point()
+        p2.x = float(b[0])
+        p2.y = float(b[1])
+        p2.z = 0.0
+        m.points.append(p1)
+        m.points.append(p2)
+        m.scale.x = 0.04  # line width
+        m.color.r = 0.0
+        m.color.g = 1.0
+        m.color.b = 0.0
+        m.color.a = 1.0
+        return m
+
+    def publish_markers(self):
+        # Publish or delete markers depending on obstacle presence
+        if self.nearest_point is None or self.nearest_edge is None:
+            # delete markers
+            del_point = Marker()
+            del_point.header.frame_id = 'base_scan'
+            del_point.header.stamp = self.get_clock().now().to_msg()
+            del_point.ns = 'nearest_point'
+            del_point.id = 0
+            del_point.action = Marker.DELETE
+            self.point_marker_publisher.publish(del_point)
+
+            del_edge = Marker()
+            del_edge.header.frame_id = 'base_scan'
+            del_edge.header.stamp = self.get_clock().now().to_msg()
+            del_edge.ns = 'nearest_edge'
+            del_edge.id = 1
+            del_edge.action = Marker.DELETE
+            self.edge_marker_publisher.publish(del_edge)
+            return
+
+        # nearest_point is numpy array, nearest_edge is tuple (A,B)
+        try:
+            pt = self.nearest_point
+            self.point_marker_publisher.publish(self.create_point_marker(pt, marker_id=0))
+            A, B = self.nearest_edge
+            self.edge_marker_publisher.publish(self.create_edge_marker(A, B, marker_id=1))
+        except Exception as e:
+            # Safe-guard: delete markers on error
+            self.get_logger().warn(f'Failed to publish markers: {e}')
+            del_point = Marker()
+            del_point.header.frame_id = 'base_scan'
+            del_point.header.stamp = self.get_clock().now().to_msg()
+            del_point.ns = 'nearest_point'
+            del_point.id = 0
+            del_point.action = Marker.DELETE
+            self.point_marker_publisher.publish(del_point)
+            del_edge = Marker()
+            del_edge.header.frame_id = 'base_scan'
+            del_edge.header.stamp = self.get_clock().now().to_msg()
+            del_edge.ns = 'nearest_edge'
+            del_edge.id = 1
+            del_edge.action = Marker.DELETE
+            self.edge_marker_publisher.publish(del_edge)
 
     def point_equal(self, p1, p2):
         return np.linalg.norm(p1 - p2) < 1e-4
@@ -195,6 +300,7 @@ class GoToGoalNode(Node):
                 else:
                     self.get_logger().info(f'Switching from {self.state} to FWCCW, fwccw_global: {-fwcw_global}, goal_vector: {[dx, dy]}')
                     return "FWCCW"
+            return "GoToGoal"
                 
         elif self.state in ["FWCW", "FWCCW"]:
             self.follow_wall_direction = self.state
@@ -204,11 +310,13 @@ class GoToGoalNode(Node):
             if self.obstacle_distance < self.safety_distance - self.epsilon:
                 self.get_logger().info(f'Switching from {self.state} to AvoidObstacle')
                 return "AvoidObstacle"
+            return self.state
             
         elif self.state == "AvoidObstacle":
             if self.obstacle_distance >= self.safety_distance:
                 self.get_logger().info(f'Switching from {self.state} to {self.follow_wall_direction}')
                 return self.follow_wall_direction
+            return self.state
     
     def get_goal_vector(self):
         # Goal vector in global frame
@@ -286,17 +394,20 @@ class GoToGoalNode(Node):
         twist.linear.x = self.kp_linear * distance
         twist.angular.z = self.kp_angular * angle_error
         
-        if abs(angle_error) > 0.2:
+        if abs(angle_error) > 0.5:
             twist.linear.x = 0.0
         
-        twist.linear.x = max(-0.1, min(0.1, twist.linear.x))
-        twist.angular.z = max(-0.3, min(0.3, twist.angular.z))
+        twist.linear.x = max(-0.09, min(0.09, twist.linear.x))
+        twist.angular.z = max(-0.6, min(0.6, twist.angular.z))
         
         self.cmd_vel_publisher.publish(twist)
 
     def control_loop(self):
         # self.get_logger().info(f'Position: {self.current_position}, Yaw: {self.current_yaw}')
         self.get_waypoint()
+        self.process_obstacle_polygon()
+        # publish visualization markers for nearest point/edge
+        self.publish_markers()
         self.state = self.get_state()
         move_vector = self.get_move_vector()
         self.move(move_vector)
