@@ -1,23 +1,17 @@
 import rclpy
 from rclpy.node import Node
-from sensor_msgs.msg import LaserScan, PointCloud2
-from geometry_msgs.msg import PolygonStamped, Point32, Point
+from sensor_msgs.msg import LaserScan
+from geometry_msgs.msg import PointStamped, Point, PolygonStamped, Point32
 from visualization_msgs.msg import Marker, MarkerArray
-from sensor_msgs_py import point_cloud2 as pc2
+from nav_msgs.msg import Odometry
 import numpy as np
-import laser_geometry.laser_geometry as lg
-import tf2_ros
-import tf2_sensor_msgs.tf2_sensor_msgs as tf2_sm
+import math
 from rclpy.qos import QoSProfile, QoSDurabilityPolicy, QoSReliabilityPolicy, QoSHistoryPolicy
-import rclpy.duration
 
 
 class ScanToPointcloud(Node):
     def __init__(self):
         super().__init__('scan_to_pointcloud')
-        self.laser_projector = lg.LaserProjection()
-        self.tf_buffer = tf2_ros.Buffer()
-        self.tf_listener = tf2_ros.TransformListener(self.tf_buffer, self)
 
         custom_qos_profile = QoSProfile(
             reliability=QoSReliabilityPolicy.BEST_EFFORT,
@@ -27,176 +21,248 @@ class ScanToPointcloud(Node):
         )
 
         self.create_subscription(LaserScan, '/scan', self.scan_callback, custom_qos_profile)
-        self.publisher = self.create_publisher(PointCloud2, '/scan_points_odom', 10)
-        self.polygon_pub = self.create_publisher(PolygonStamped, '/object_polygons', 10)
-        self.marker_pub = self.create_publisher(MarkerArray, '/object_polygon_markers', 10)
+        self.create_subscription(Odometry, '/odom', self.odom_callback, 10)
+        
+        self.marker_pub = self.create_publisher(MarkerArray, '/object_clusters', 10)
+        self.polygon_pub = self.create_publisher(PolygonStamped, '/nearest_object_polygon', 10)
+        
+        # Robot pose in global frame (relative odometry)
+        self.robot_x = 0.0
+        self.robot_y = 0.0
+        self.robot_yaw = 0.0
+        
+        # Relative odometry variables
+        self.Init = True
+        self.Init_ang = 0.0
+        self.Init_pos = Point()
+        self.globalPos = Point()
+        self.globalAng = 0.0
+        self.current_position = [0.0, 0.0]
+        self.current_yaw = 0.0
+
+    def odom_callback(self, msg):
+        self.update_Odometry(msg)
+        self.current_position[0] = self.globalPos.x
+        self.current_position[1] = self.globalPos.y
+        self.current_yaw = self.globalAng
+        
+        # Update robot pose for compatibility with existing code
+        self.robot_x = self.globalPos.x
+        self.robot_y = self.globalPos.y
+        self.robot_yaw = self.globalAng
+
+    def update_Odometry(self, Odom):
+        position = Odom.pose.pose.position
+        q = Odom.pose.pose.orientation
+        orientation = np.arctan2(2*(q.w*q.z+q.x*q.y), 1-2*(q.y*q.y+q.z*q.z))
+        
+        if self.Init:
+            self.Init = False
+            self.Init_ang = orientation
+            self.globalAng = self.Init_ang
+            Mrot = np.matrix([[np.cos(self.Init_ang), np.sin(self.Init_ang)],
+                             [-np.sin(self.Init_ang), np.cos(self.Init_ang)]])
+            self.Init_pos.x = Mrot.item((0,0))*position.x + Mrot.item((0,1))*position.y
+            self.Init_pos.y = Mrot.item((1,0))*position.x + Mrot.item((1,1))*position.y
+            self.Init_pos.z = position.z
+        
+        Mrot = np.matrix([[np.cos(self.Init_ang), np.sin(self.Init_ang)],
+                         [-np.sin(self.Init_ang), np.cos(self.Init_ang)]])
+        self.globalPos.x = Mrot.item((0,0))*position.x + Mrot.item((0,1))*position.y - self.Init_pos.x
+        self.globalPos.y = Mrot.item((1,0))*position.x + Mrot.item((1,1))*position.y - self.Init_pos.y
+        self.globalAng = orientation - self.Init_ang
 
     def scan_callback(self, scan_msg):
-        # Convert LaserScan → PointCloud2 (in the scan frame)
-        cloud_in_scan_frame = self.laser_projector.projectLaser(scan_msg)
+        points_robot = self.laser_to_points(scan_msg)
+        if len(points_robot) == 0:
+            return
+        clusters = self.simple_cluster(points_robot, max_distance=0.3)
+        
+        if len(clusters) > 0:
+            nearest_cluster = self.find_nearest_cluster_robot_frame(clusters)
+            hull = self.convex_hull(nearest_cluster)
+            self.publish_polygon(hull, scan_msg.header)
+        
+        self.visualize_clusters(clusters, scan_msg.header)
 
-        try:
-            # Wait for the transform to become available with a timeout
-            # This is important for static transforms which may take time to be published
-            if self.tf_buffer.can_transform('odom', scan_msg.header.frame_id, rclpy.time.Time(), timeout=rclpy.duration.Duration(seconds=1.0)):
-                # Lookup the transform from base_scan → odom
-                transform = self.tf_buffer.lookup_transform(
-                    'odom',
-                    scan_msg.header.frame_id,  # usually 'base_scan'
-                    rclpy.time.Time(),
-                    timeout=rclpy.duration.Duration(seconds=1.0)
-                )
+    def laser_to_points(self, scan_msg):
+        """Convert LaserScan to 2D points in robot frame"""
+        points = []
+        angle = scan_msg.angle_min
+        max_range = 1.0
+        
+        for i, range_val in enumerate(scan_msg.ranges):
+            if scan_msg.range_min <= range_val <= min(scan_msg.range_max, max_range):
+                x = range_val * math.cos(angle)
+                y = range_val * math.sin(angle)
+                points.append([x, y])
+            angle += scan_msg.angle_increment
+            
+        return np.array(points)
 
-                # Transform the cloud to odom frame
-                cloud_in_odom = tf2_sm.do_transform_cloud(cloud_in_scan_frame, transform)
+    def transform_to_global(self, points_robot):
+        """Transform points from robot frame to global frame"""
+        if len(points_robot) == 0:
+            return np.array([])
+            
+        points_global = []
+        cos_yaw = math.cos(self.robot_yaw)
+        sin_yaw = math.sin(self.robot_yaw)
+        
+        for point in points_robot:
+            x_robot, y_robot = point
+            # Rotation + translation
+            x_global = cos_yaw * x_robot - sin_yaw * y_robot + self.robot_x
+            y_global = sin_yaw * x_robot + cos_yaw * y_robot + self.robot_y
+            points_global.append([x_global, y_global])
+            
+        return np.array(points_global)
 
-                # Publish the result
-                self.publisher.publish(cloud_in_odom)
+    def find_nearest_cluster_robot_frame(self, clusters):
+        min_distance = float('inf')
+        nearest_cluster = None
+        for cluster in clusters:
+            distances = []
+            for point in cluster:
+                dist = math.sqrt(point[0]**2 + point[1]**2)
+                distances.append(dist)
+            avg_distance = sum(distances) / len(distances)
+            if avg_distance < min_distance:
+                min_distance = avg_distance
+                nearest_cluster = cluster
+        return nearest_cluster
 
-                # Extract points from the PointCloud2 in odom frame
-                points_gen = pc2.read_points(cloud_in_odom, field_names=("x", "y", "z"), skip_nans=True)
-                pts = np.array(list(points_gen), dtype=np.float32)
+    def convex_hull(self, points):
+        """Compute convex hull using Graham scan algorithm"""
+        if len(points) < 3:
+            return points
+            
+        points = np.array(points)
+        
+        # Find bottom-most point (and leftmost in case of tie)
+        start_idx = np.lexsort((points[:, 0], points[:, 1]))[0]
+        start_point = points[start_idx]
+        
+        # Sort points by polar angle with respect to start point
+        def polar_angle(p):
+            dx = p[0] - start_point[0]
+            dy = p[1] - start_point[1]
+            return math.atan2(dy, dx)
+        
+        # Remove start point and sort others by polar angle
+        other_points = np.delete(points, start_idx, axis=0)
+        sorted_points = sorted(other_points, key=polar_angle)
+        
+        # Graham scan
+        hull = [start_point]
+        
+        for point in sorted_points:
+            # Remove points that make clockwise turn
+            while len(hull) > 1:
+                # Cross product to check turn direction
+                v1 = hull[-1] - hull[-2]
+                v2 = point - hull[-1]
+                cross = v1[0] * v2[1] - v1[1] * v2[0]
+                if cross > 0:  # Counter-clockwise turn
+                    break
+                hull.pop()
+            hull.append(point)
+            
+        return hull
 
-                if pts.size == 0:
-                    return
+    def publish_polygon(self, hull, header):
+        if len(hull) < 3:
+            return
+        poly = PolygonStamped()
+        poly.header.stamp = header.stamp
+        poly.header.frame_id = header.frame_id
+        for point in hull:
+            p32 = Point32()
+            p32.x = float(point[0])
+            p32.y = float(point[1])
+            p32.z = 0.0
+            poly.polygon.points.append(p32)
+        self.polygon_pub.publish(poly)
 
-                # Keep only x,y (2D clustering on ground plane)
-                xy = pts[:, :2]
-
-                # Cluster using a simple DBSCAN-like algorithm (no external deps)
-                clusters = self._dbscan(xy, eps=0.2, min_samples=3)
-
-                # Build MarkerArray and publish polygons (PolygonStamped per cluster)
-                marker_array = MarkerArray()
-                marker_id = 0
-                for cid, inds in enumerate(clusters):
-                    if len(inds) == 0:
-                        continue
-                    cluster_pts = xy[inds]
-                    if cluster_pts.shape[0] < 3:
-                        continue
-
-                    # Compute 2D convex hull (returns points in CCW order)
-                    hull = self._convex_hull(cluster_pts)
-
-                    # Create PolygonStamped message (vertices in odom/world frame)
-                    poly = PolygonStamped()
-                    poly.header.stamp = scan_msg.header.stamp
-                    poly.header.frame_id = 'odom'
-                    poly.polygon.points = [Point32(x=float(p[0]), y=float(p[1]), z=0.0) for p in hull]
-                    self.polygon_pub.publish(poly)
-
-                    # Also create a Marker for RViz visualization (LINE_STRIP closed)
-                    marker = Marker()
-                    marker.header = poly.header
-                    marker.ns = 'object_hulls'
-                    marker.id = marker_id
-                    marker.type = Marker.LINE_STRIP
-                    marker.action = Marker.ADD
-                    marker.scale.x = 0.03
-                    marker.color.r = 0.0
-                    marker.color.g = 1.0
-                    marker.color.b = 0.0
-                    marker.color.a = 1.0
-                    # convert to geometry_msgs/Point and close the loop
-                    pts_list = [Point(x=float(p[0]), y=float(p[1]), z=0.0) for p in hull]
-                    if len(pts_list) > 0:
-                        pts_list.append(pts_list[0])
-                    marker.points = pts_list
-                    marker_array.markers.append(marker)
-                    marker_id += 1
-
-                if len(marker_array.markers) > 0:
-                    self.marker_pub.publish(marker_array)
-            else:
-                self.get_logger().warn(f'Transform from {scan_msg.header.frame_id} to odom not available')
-
-        except Exception as e:
-            self.get_logger().warn(f'Could not transform: {e}')
-
-    def _dbscan(self, points, eps=0.2, min_samples=3):
-        """A simple DBSCAN implementation returning a list of index arrays for each cluster."""
-        if points.shape[0] == 0:
+    def simple_cluster(self, points, max_distance=0.3):
+        """Simple clustering based on distance threshold"""
+        if len(points) == 0:
             return []
-
-        N = points.shape[0]
-        # Precompute distance matrix (squared)
-        diff = points[:, None, :] - points[None, :, :]
-        dist2 = np.sum(diff * diff, axis=2)
-        eps2 = eps * eps
-
-        visited = np.zeros(N, dtype=bool)
-        labels = -1 * np.ones(N, dtype=int)
-        cluster_id = 0
-
-        for i in range(N):
-            if visited[i]:
-                continue
-            visited[i] = True
-            neighbors = np.where(dist2[i] <= eps2)[0]
-            if neighbors.size < min_samples:
-                labels[i] = -1  # noise for now
-                continue
-
-            # create new cluster
-            labels[neighbors] = cluster_id
-            seeds = list(neighbors)
-            while seeds:
-                current = seeds.pop()
-                if not visited[current]:
-                    visited[current] = True
-                    cur_neighbors = np.where(dist2[current] <= eps2)[0]
-                    if cur_neighbors.size >= min_samples:
-                        for nb in cur_neighbors:
-                            if labels[nb] == -1:
-                                labels[nb] = cluster_id
-                            if not visited[nb]:
-                                seeds.append(nb)
-                if labels[current] == -1:
-                    labels[current] = cluster_id
-
-            cluster_id += 1
-
+            
         clusters = []
-        for cid in range(cluster_id):
-            clusters.append(np.where(labels == cid)[0])
+        used = np.zeros(len(points), dtype=bool)
+        
+        for i in range(len(points)):
+            if used[i]:
+                continue
+                
+            cluster = [i]
+            used[i] = True
+            
+            # Find nearby points
+            for j in range(i + 1, len(points)):
+                if used[j]:
+                    continue
+                    
+                # Check distance to any point in current cluster
+                min_dist = float('inf')
+                for k in cluster:
+                    dist = np.linalg.norm(points[j] - points[k])
+                    min_dist = min(min_dist, dist)
+                    
+                if min_dist <= max_distance:
+                    cluster.append(j)
+                    used[j] = True
+            
+            # Only keep clusters with minimum points
+            if len(cluster) >= 3:
+                clusters.append([points[idx] for idx in cluster])
+                
         return clusters
 
-    def _convex_hull(self, points):
-        """Andrew monotone chain convex hull. Input: (N,2) array. Returns list of points in CCW order."""
-        pts = np.asarray(points)
-        # Remove duplicates
-        pts = np.unique(pts, axis=0)
-        if pts.shape[0] <= 1:
-            return pts.tolist()
-
-        # Sort by x, then y
-        idx = np.lexsort((pts[:, 1], pts[:, 0]))
-        pts = pts[idx]
-
-        def cross(o, a, b):
-            return (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0])
-
-        lower = []
-        for p in pts:
-            while len(lower) >= 2 and cross(lower[-2], lower[-1], p) <= 0:
-                lower.pop()
-            lower.append(tuple(p))
-
-        upper = []
-        for p in pts[::-1]:
-            while len(upper) >= 2 and cross(upper[-2], upper[-1], p) <= 0:
-                upper.pop()
-            upper.append(tuple(p))
-
-        # Concatenate lower and upper to get full hull; omit last point of each because it repeats
-        full = lower[:-1] + upper[:-1]
-        return [np.array(p) for p in full]
+    def visualize_clusters(self, clusters, header):
+        marker_array = MarkerArray()
+        
+        for i, cluster in enumerate(clusters):
+            marker = Marker()
+            marker.header = header
+            marker.ns = 'clusters'
+            marker.id = i
+            marker.type = Marker.SPHERE_LIST
+            marker.action = Marker.ADD
+            marker.scale.x = 0.1
+            marker.scale.y = 0.1
+            marker.scale.z = 0.1
+            marker.color.r = 1.0
+            marker.color.g = 0.0
+            marker.color.b = 0.0
+            marker.color.a = 1.0
+            
+            for point in cluster:
+                p = Point()
+                p.x = float(point[0])
+                p.y = float(point[1])
+                p.z = 0.0
+                marker.points.append(p)
+                
+            marker_array.markers.append(marker)
+        
+        # Clear old markers
+        for i in range(len(clusters), 50):
+            marker = Marker()
+            marker.header = header
+            marker.ns = 'clusters'
+            marker.id = i
+            marker.action = Marker.DELETE
+            marker_array.markers.append(marker)
+            
+        self.marker_pub.publish(marker_array)
 
 def main():
     rclpy.init()
     node = ScanToPointcloud()
     rclpy.spin(node)
+    rclpy.shutdown()
 
 if __name__ == '__main__':
     main()
