@@ -21,13 +21,13 @@ class GoToGoalNode(Node):
         self.cmd_vel_publisher = self.create_publisher(
             Twist,
             '/cmd_vel',
-            1
+            10
         )
         
         self.waypoints = [
-            [1.5, 0.0],
-            [1.5, 1.4],
-            [0.0, 1.4]
+            [0.5, 0.0],
+            [0.5, 0.4],
+            [0.0, 0.4]
         ]
         
         self.current_waypoint_index = 0
@@ -44,7 +44,7 @@ class GoToGoalNode(Node):
         self.globalAng = 0.0
 
         self.kp_linear = 1.0
-        self.kp_angular = 6.0
+        self.kp_angular = 3.0
         
         self.timer = self.create_timer(0.2, self.control_loop)
         
@@ -55,7 +55,6 @@ class GoToGoalNode(Node):
         self.current_position[0] = self.globalPos.x
         self.current_position[1] = self.globalPos.y
         self.current_yaw = self.globalAng
-        # print(f'Position: {self.current_position}, Yaw: {self.current_yaw}')
 
     def update_Odometry(self, Odom):
         position = Odom.pose.pose.position
@@ -131,15 +130,17 @@ class GoToGoalNode(Node):
         twist.linear.x = self.kp_linear * distance
         twist.angular.z = self.kp_angular * angle_error
         
-        if abs(angle_error) > 0.3:
+        if abs(angle_error) > 0.2:
             twist.linear.x = 0.0
         
-        twist.linear.x = max(-1.0, min(1.0, twist.linear.x))
-        twist.angular.z = max(-4.0, min(4.0, twist.angular.z))
+        twist.linear.x = max(-0.1, min(0.1, twist.linear.x))
+        twist.angular.z = max(-0.3, min(0.3, twist.angular.z))
         
         self.cmd_vel_publisher.publish(twist)
 
     def control_loop(self):
+        # self.get_logger().info(f'Position: {self.current_position}, Yaw: {self.current_yaw}')
+
         self.get_waypoint()
         current_state = self.get_state()
         goal_vector = self.get_goal_vector()
