@@ -185,39 +185,30 @@ class ScanToPointcloud(Node):
         self.polygon_pub.publish(poly)
 
     def simple_cluster(self, points, max_distance=0.3):
-        """Simple clustering based on distance threshold"""
         if len(points) == 0:
             return []
             
         clusters = []
         used = np.zeros(len(points), dtype=bool)
-        
         for i in range(len(points)):
             if used[i]:
                 continue
-                
             cluster = [i]
             used[i] = True
-            
-            # Find nearby points
+
             for j in range(i + 1, len(points)):
                 if used[j]:
                     continue
-                    
-                # Check distance to any point in current cluster
                 min_dist = float('inf')
                 for k in cluster:
                     dist = np.linalg.norm(points[j] - points[k])
                     min_dist = min(min_dist, dist)
-                    
                 if min_dist <= max_distance:
                     cluster.append(j)
                     used[j] = True
-            
-            # Only keep clusters with minimum points
+
             if len(cluster) >= 3:
                 clusters.append([points[idx] for idx in cluster])
-                
         return clusters
 
     def visualize_clusters(self, clusters, header):
