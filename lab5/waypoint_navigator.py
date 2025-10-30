@@ -22,7 +22,12 @@ class WaypointNavigator(Node):
             [0.8, 0.85, 0.0],
             [2.0, -0.1, 0.0]
         ]
-        
+        # Demo waypoints
+        # self.waypoints = [
+        #     [0.0, 0.0, 0.0],
+        #     [0.0, 0.0, 0.0],
+        #     [0.0, 0.0, 0.0]
+        # ]
         self.current_waypoint_index = 0
         self.state = "IDLE"
         self.arrival_threshold = 0.3
