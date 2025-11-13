@@ -1,0 +1,1 @@
+ros2 launch turtlebot3_navigation2 navigation2.launch.py map:=$HOME/turtlebot3_ws/src/Debug-Turtlebot/lab5/maps/test_map.yaml

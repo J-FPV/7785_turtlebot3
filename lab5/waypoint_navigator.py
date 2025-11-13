@@ -17,6 +17,7 @@ class WaypointNavigator(Node):
             self.feedback_callback,
             1
         )
+        # Simulation waypoints
         self.waypoints = [
             [4.3, 1.86, 0.0],
             [0.8, 0.85, 0.0],
@@ -24,9 +25,15 @@ class WaypointNavigator(Node):
         ]
         # Demo waypoints
         # self.waypoints = [
-        #     [0.0, 0.0, 0.0],
-        #     [0.0, 0.0, 0.0],
-        #     [0.0, 0.0, 0.0]
+        #     [0.41, -0.15, 0.0],
+        #     [0.36, 0.96, 0.0],
+        #     [2.34, -0.039, 0.0]
+        # ]
+        # Test waypoints
+        # self.waypoints = [
+        #     [0.04, -0.03, 0.0],
+        #     [1.21, 0.64, 0.0],
+        #     [1.2, -0.3, 0.0]
         # ]
         self.current_waypoint_index = 0
         self.state = "IDLE"
