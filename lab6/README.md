@@ -1,10 +1,26 @@
-# Simple, Poorly Functioning KNN Classifier. 
+### CNN architecture
+ResNet50
 
-It will train and test each time you run the code
+### Folder structure
+```bash
+./
+├─ generate_requirements.py
+├─ model_grader.py
+├─ README.md
+├─ requirements.txt
+├─ resnet50_signs.pt
+├─ train_resnet50.py
+├─ supplemental/
+│  └─ augment_offline.py    # Offline augmentation script
+└─ 2025S_aug/   # contains augmented data for training
+```
 
-example_knn.py - This code runs considering the full image without any processing. The KNN classifier acts only on the raw picture pixel intensity values. The resulting model achieves around 1/3 accuracy.
+### Train
+```bash
+python3 .\train_resnet50_torch.py --data_path ./train_dataset --model_out .\resnet50_signs.pt --epochs 12
+```
 
-There are many optional arguments in the code, run python exampleKNN -h for them all. The only required argument is the file path to the directory containing the images and labels.txt file.
-
-Example run:
-    python3 example_knn.py -p ./2024F_imgs/ -r 0.6 -k 5
+### Validation 
+```bash
+python3 .\model_grader.py --data_path ./val_dataset --model_path .\resnet50_signs.pt
+```
