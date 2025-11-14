@@ -4,60 +4,45 @@ import sys
 import argparse
 import csv
 import cv2
-import pickle
 import numpy as np
+import torch
+from torchvision import models
 
 # ------------------------------------------------------------------------------
 #                  DO NOT MODIFY FUNCTION NAMES OR ARGUMENTS
 # ------------------------------------------------------------------------------
 
 def initialize_model(model_path=None):
-    """
-    Load and return your trained model.
-    """
     if model_path is None:
-        raise ValueError("model_path must be provided (path to .pkl from training).")
-    with open(model_path, "rb") as f:
-        blob = pickle.load(f)
-    return blob["model"]
-
-# ---------- feature extractor (same as training) ----------
-def _center_crop(img, frac=0.75):
-    h, w = img.shape[:2]; ch, cw = int(h*frac), int(w*frac)
-    y0 = (h - ch)//2; x0 = (w - cw)//2
-    return img[y0:y0+ch, x0:x0+cw]
-
-def _hsv_hist(img, bins=(8,8,8)):
-    hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
-    hist = cv2.calcHist([hsv],[0,1,2],None,bins,[0,180,0,256,0,256])
-    return cv2.normalize(hist, None).flatten()
-
-def _sobel_mag_hist(img, bins=32):
-    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
-    gx = cv2.Sobel(gray, cv2.CV_32F,1,0,ksize=3); gy = cv2.Sobel(gray, cv2.CV_32F,0,1,ksize=3)
-    mag = cv2.magnitude(gx, gy)
-    mag = cv2.normalize(mag, None, 0, 255, cv2.NORM_MINMAX).astype(np.uint8)
-    h = cv2.calcHist([mag],[0],None,[bins],[0,256]).flatten()
-    return h/(h.sum()+1e-6)
-
-def _extract_features(bgr):
-    img = _center_crop(bgr, 0.75)
-    img = cv2.resize(img, (128,128))
-    return np.hstack([_hsv_hist(img), _sobel_mag_hist(img)]).astype(np.float32)
+        raise ValueError("Provide --model_path pointing to your .pt file (state_dict).")
+    # Build the same architecture and load weights
+    NUM_CLASSES = 6
+    model = models.resnet50(weights=None)
+    model.fc = torch.nn.Linear(model.fc.in_features, NUM_CLASSES)
+    checkpoint = torch.load(model_path, map_location="cpu")
+    state = checkpoint.get("state_dict", checkpoint)
+    model.load_state_dict(state, strict=True)
+    model.eval()
+    return model
 
 def predict(model, image):
-    """
-    Return an int label in {0..5}.
-    """
-    # Ensure BGR for OpenCV ops; if grader already provides BGR this no-ops visually.
+    # image: HxWxC (likely BGR from cv2). Convert to RGB.
     if image.ndim == 3 and image.shape[2] == 3:
-        bgr = image  # assume cv2.imread -> BGR
+        rgb = image[..., ::-1]
     else:
-        bgr = cv2.cvtColor(image, cv2.COLOR_GRAY2BGR)
+        rgb = cv2.cvtColor(image, cv2.COLOR_GRAY2RGB)
+    rgb = cv2.resize(rgb, (224, 224), interpolation=cv2.INTER_LINEAR).astype(np.float32) / 255.0
 
-    x = _extract_features(bgr).reshape(1, -1)
-    yhat = model.predict(x)[0]
-    return int(yhat)
+    # ImageNet normalization
+    mean = np.array([0.485, 0.456, 0.406], dtype=np.float32)
+    std  = np.array([0.229, 0.224, 0.225], dtype=np.float32)
+    rgb = (rgb - mean) / std
+    x = torch.from_numpy(rgb).permute(2,0,1).unsqueeze(0)  # (1,3,224,224)
+
+    with torch.no_grad():
+        logits = model(x)
+        pred = int(torch.argmax(logits, dim=1).item())
+    return pred
 
 # ------------------------------------------------------------------------------
 #                      DO NOT MODIFY ANY CODE BELOW THIS LINE
