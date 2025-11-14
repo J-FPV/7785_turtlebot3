@@ -17,7 +17,7 @@ ResNet50
 
 ### Train
 ```bash
-python3 .\train_resnet50_torch.py --data_path ./train_dataset --model_out .\resnet50_signs.pt --epochs 12
+python3 .\train_resnet50_torch.py --data_path ./2025S_aug --model_out .\resnet50_signs.pt --epochs 12
 ```
 
 ### Validation 
