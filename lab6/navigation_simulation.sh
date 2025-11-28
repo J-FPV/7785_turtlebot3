@@ -1,1 +1,1 @@
-ros2 launch turtlebot3_navigation2 navigation2.launch.py map:=$HOME/turtlebot3_ws/src/Debug-Turtlebot/lab6/maps/simulation_map.yaml use_sim_time:=true autostart:=true transform_tolerance:=1.0
+ros2 launch turtlebot3_navigation2 navigation2.launch.py map:=$HOME/turtlebot3_ws/src/Debug-Turtlebot/lab6/maps/simulation_map.yaml use_sim_time:=true transform_tolerance:=1.0

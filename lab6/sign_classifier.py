@@ -2,6 +2,7 @@
 import rclpy
 from rclpy.node import Node
 from sensor_msgs.msg import Image
+from std_msgs.msg import String
 from cv_bridge import CvBridge
 import cv2
 import torch
@@ -9,6 +10,7 @@ import torch.nn as nn
 from torchvision import models, transforms
 from PIL import Image as PILImage
 import numpy as np
+import json
 
 class SignClassifier(Node):
     def __init__(self, model_path, class_names=None):
@@ -24,6 +26,9 @@ class SignClassifier(Node):
         ])
         
         self.bridge = CvBridge()
+        
+        self.result_publisher = self.create_publisher(String, '/sign_classification', 10)
+        
         image_topic = '/simulated_camera/image_raw'
         # image_topic = '/camera/image_raw'
         self._video_subscriber = self.create_subscription(
@@ -32,6 +37,9 @@ class SignClassifier(Node):
             self._image_callback,
             1)
         self._video_subscriber
+        
+        self.timer = self.create_timer(0.1, self.publish_results)  # 10Hz
+        self.latest_result = None
     
     def _load_model(self, model_path):
         checkpoint = torch.load(model_path, map_location=self.device)
@@ -53,15 +61,20 @@ class SignClassifier(Node):
                 probabilities = torch.softmax(outputs, dim=1)
                 pred_class = outputs.argmax(1).item()
                 confidence = probabilities[0][pred_class].item()
-            result = {
+            self.latest_result = {
                 'class_id': pred_class,
                 'class_name': self.class_names[pred_class] if pred_class < len(self.class_names) else f"Class_{pred_class}",
                 'confidence': confidence
             }
-            self.get_logger().info(f"Detected: {result['class_name']} (Confidence: {result['confidence']:.3f})")
             
         except Exception as e:
             self.get_logger().error(f"Error in image callback: {str(e)}")
+    
+    def publish_results(self):
+        if self.latest_result:
+            msg = String()
+            msg.data = json.dumps(self.latest_result)
+            self.result_publisher.publish(msg)
     
 
 def main(args=None):
