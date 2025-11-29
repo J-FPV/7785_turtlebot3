@@ -29,6 +29,8 @@ class SignClassifier(Node):
         self.bridge = CvBridge()
         
         self.result_publisher = self.create_publisher(String, '/sign_classification', 10)
+        # human readable publisher: publishes the recognized sign name and confidence
+        self.human_pub = self.create_publisher(String, '/sign_classification/human', 10)
         
         image_topic = '/simulated_camera/image_raw'
         # image_topic = '/camera/image_raw'
@@ -41,6 +43,7 @@ class SignClassifier(Node):
         
         self.timer = self.create_timer(0.1, self.publish_results)  # 10Hz
         self.latest_result = None
+        self._last_published = None
     
     def _load_model(self, model_path):
         checkpoint = torch.load(model_path, map_location=self.device)
@@ -73,9 +76,26 @@ class SignClassifier(Node):
     
     def publish_results(self):
         if self.latest_result:
+            # Publish original (machine-readable) JSON
             msg = String()
             msg.data = json.dumps(self.latest_result)
             self.result_publisher.publish(msg)
+
+            # Prepare human readable message
+            name = self.latest_result.get('class_name', 'Unknown')
+            conf = self.latest_result.get('confidence', 0.0)
+            human_text = f"Recognized sign: {name} (confidence: {conf:.2f})"
+
+            # Print to console and ROS logger
+            print(human_text)
+            self.get_logger().info(human_text)
+
+            # Publish human readable string when it changes
+            if self._last_published != human_text:
+                human_msg = String()
+                human_msg.data = human_text
+                self.human_pub.publish(human_msg)
+                self._last_published = human_text
     
 
 def main(args=None):
