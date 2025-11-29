@@ -11,6 +11,7 @@ from torchvision import models, transforms
 from PIL import Image as PILImage
 import numpy as np
 import json
+import os
 
 class SignClassifier(Node):
     def __init__(self, model_path, class_names=None):
@@ -80,7 +81,8 @@ class SignClassifier(Node):
 def main(args=None):
     rclpy.init(args=args)
     
-    model_path = "/home/shaoyu/turtlebot3_ws/src/Debug-Turtlebot/lab6/resnet50_signs.pt"
+    current_dir = os.path.dirname(os.path.abspath(__file__))
+    model_path = os.path.join(current_dir, "resnet50_signs.pt")
     class_names = ["Wall", "Left", "Right", "TurnAround", "Stop", "Goal"]
     
     classifier = SignClassifier(model_path, class_names)
