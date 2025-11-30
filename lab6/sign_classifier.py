@@ -32,8 +32,8 @@ class SignClassifier(Node):
         # human readable publisher: publishes the recognized sign name and confidence
         self.human_pub = self.create_publisher(String, '/sign_classification/human', 10)
         
-        image_topic = '/simulated_camera/image_raw'
-        # image_topic = '/camera/image_raw'
+        # image_topic = '/simulated_camera/image_raw'
+        image_topic = '/image_raw'
         self._video_subscriber = self.create_subscription(
             Image,
             image_topic,
