@@ -9,6 +9,7 @@ import tf2_geometry_msgs
 import math
 import json
 from rclpy.qos import QoSProfile, QoSHistoryPolicy, QoSReliabilityPolicy, QoSDurabilityPolicy
+from sensor_msgs.msg import LaserScan
 
 
 class MazeRunner(Node):
@@ -28,6 +29,18 @@ class MazeRunner(Node):
             depth=1,
             reliability=QoSReliabilityPolicy.RELIABLE,
             durability=QoSDurabilityPolicy.TRANSIENT_LOCAL
+        )
+
+        # Distance to obstacle/sign straight ahead
+        self.front_distance = None
+        self.sign_trigger_distance = 0.5  # meters
+
+        # Subscribe to LIDAR
+        self.scan_sub = self.create_subscription(
+            LaserScan,
+            '/scan',               # Turtlebot3 default
+            self.scan_callback,
+            10
         )
 
         self.tf_buffer = Buffer()
@@ -51,7 +64,32 @@ class MazeRunner(Node):
 
         # Timer at 5 Hz
         self.timer = self.create_timer(0.2, self.state_machine)
-        
+
+    def scan_callback(self, msg: LaserScan):
+        # Index corresponding to angle 0 (straight ahead)
+        try:
+            front_index = int((0.0 - msg.angle_min) / msg.angle_increment)
+        except ZeroDivisionError:
+            self.front_distance = None
+            return
+
+        # Take a small window around the front (e.g. ±10°)
+        angle_window = math.radians(10.0)
+        window_size = int(angle_window / msg.angle_increment)
+
+        start = max(0, front_index - window_size)
+        end = min(len(msg.ranges), front_index + window_size + 1)
+
+        window_ranges = [
+            r for r in msg.ranges[start:end]
+            if not math.isinf(r) and not math.isnan(r)
+        ]
+
+        if window_ranges:
+            self.front_distance = min(window_ranges)
+        else:
+            self.front_distance = None
+
     def get_current_pose(self):
         try:
             transform = self.tf_buffer.lookup_transform(
@@ -82,11 +120,20 @@ class MazeRunner(Node):
     def sign_callback(self, msg):
         try:
             data = json.loads(msg.data)
-            self.sign_results.append(data)
-            if len(self.sign_results) > 10:
-                self.sign_results.pop(0)
-        except Exception:
-            pass
+            class_id = data.get('class_id', 0)
+            confidence = data.get('confidence', 0.0)
+
+            self.get_logger().info(f"Sign msg: class_id={class_id}, conf={confidence:.2f}")
+
+            if class_id == 0 or confidence < 0.8:
+                return
+
+            # Just remember the last good sign
+            self.confirmed_sign = class_id
+            self.get_logger().info(f"Confirmed sign: {class_id}")
+
+        except Exception as e:
+            self.get_logger().warn(f"Failed to parse sign msg: {e}")
     
     def check_sign_confirmation(self):
         if len(self.sign_results) < 10:
@@ -124,8 +171,8 @@ class MazeRunner(Node):
         while angle_diff < -math.pi:
             angle_diff += 2 * math.pi
         
-        # If close enough to target angle (within 5 degrees), stop turning
-        if abs(angle_diff) <= math.radians(5):
+        # If close enough to target angle (within 0.5 degrees), stop turning
+        if abs(angle_diff) <= math.radians(0.5):
             self.turning_complete = True
             stop_twist = Twist()
             self.cmd_vel_pub.publish(stop_twist)
@@ -134,6 +181,7 @@ class MazeRunner(Node):
         # Simple P-controller for angular velocity
         k_angular = 1.0
         angular_z = k_angular * angle_diff
+        # angular_z = 0.5
 
         # Limit max angular speed
         max_ang_speed = 0.6  # rad/s
@@ -146,6 +194,7 @@ class MazeRunner(Node):
     
     def state_machine(self):
         current_pose = self.get_current_pose()
+        self.get_logger().info(f"Current yaw: {self.get_current_yaw(current_pose)}")
         if not current_pose:
             print("Waiting for current pose...")
             return
@@ -157,15 +206,17 @@ class MazeRunner(Node):
             twist.angular.z = 0.0
             self.cmd_vel_pub.publish(twist)
             
-            # Check for confirmed sign
-            confirmed_sign = self.check_sign_confirmation()
-            if confirmed_sign:
-                self.confirmed_sign = confirmed_sign
+            # Only act on the sign when close enough to the wall/sign
+            if (self.confirmed_sign is not None and
+                    self.front_distance is not None and
+                    self.front_distance <= self.sign_trigger_distance):
+
                 self.get_logger().info(
-                    f"State transition: go_straight -> stop (detected sign: {confirmed_sign})"
+                    f"Sign {self.confirmed_sign} triggered at "
+                    f"{self.front_distance:.2f} m -> STOP"
                 )
+
                 self.state = "stop"
-                self.sign_results.clear()
                 self.stop_cycles = 0
         
         elif self.state == "stop":
@@ -211,7 +262,7 @@ class MazeRunner(Node):
                     "State transition: turning -> go_straight (turn completed)"
                 )
                 self.state = "go_straight"
-                self.confirmed_sign = None
+                # self.confirmed_sign = None
 
         elif self.state == "idle":
             # Goal reached: keep robot stopped
