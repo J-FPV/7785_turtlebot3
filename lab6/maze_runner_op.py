@@ -36,12 +36,15 @@ class MazeRunner(Node):
         self.sign_trigger_distance = 0.5  # meters
 
         # Subscribe to LIDAR
-        self.scan_sub = self.create_subscription(
-            LaserScan,
-            '/scan',               # Turtlebot3 default
-            self.scan_callback,
-            10
+
+        custom_qos_profile = QoSProfile(
+            reliability=QoSReliabilityPolicy.BEST_EFFORT,
+            history=QoSHistoryPolicy.KEEP_LAST,
+            durability=QoSDurabilityPolicy.VOLATILE,
+            depth=1
         )
+
+        self.create_subscription(LaserScan, '/scan', self.scan_callback, custom_qos_profile)
 
         self.tf_buffer = Buffer()
         self.tf_listener = TransformListener(self.tf_buffer, self)
@@ -64,6 +67,8 @@ class MazeRunner(Node):
 
         # Timer at 5 Hz
         self.timer = self.create_timer(0.2, self.state_machine)
+
+        self.initialize_flag = True
 
     def scan_callback(self, msg: LaserScan):
         # Index corresponding to angle 0 (straight ahead)
@@ -118,12 +123,14 @@ class MazeRunner(Node):
         return math.atan2(2.0*(q.w*q.z + q.x*q.y), 1.0-2.0*(q.y*q.y + q.z*q.z))
     
     def sign_callback(self, msg):
+        if self.initialize_flag:
+            return
         try:
             data = json.loads(msg.data)
             class_id = data.get('class_id', 0)
             confidence = data.get('confidence', 0.0)
 
-            self.get_logger().info(f"Sign msg: class_id={class_id}, conf={confidence:.2f}")
+            # self.get_logger().info(f"Sign msg: class_id={class_id}, conf={confidence:.2f}")
 
             if class_id == 0 or confidence < 0.8:
                 return
@@ -158,6 +165,9 @@ class MazeRunner(Node):
         return None
     
     def execute_turn(self, target_angle):
+        if self.initialize_flag:
+            return
+        
         current_pose = self.get_current_pose()
         if not current_pose:
             return
@@ -171,20 +181,20 @@ class MazeRunner(Node):
         while angle_diff < -math.pi:
             angle_diff += 2 * math.pi
         
-        # If close enough to target angle (within 0.5 degrees), stop turning
-        if abs(angle_diff) <= math.radians(0.5):
+        # If close enough to target angle, stop turning
+        if abs(angle_diff) <= math.radians(1):
             self.turning_complete = True
             stop_twist = Twist()
             self.cmd_vel_pub.publish(stop_twist)
             return
         
         # Simple P-controller for angular velocity
-        k_angular = 1.0
+        k_angular = 0.5
         angular_z = k_angular * angle_diff
         # angular_z = 0.5
 
         # Limit max angular speed
-        max_ang_speed = 0.6  # rad/s
+        max_ang_speed = 0.4  # rad/s
         angular_z = max(-max_ang_speed, min(max_ang_speed, angular_z))
 
         twist = Twist()
@@ -193,6 +203,16 @@ class MazeRunner(Node):
         self.cmd_vel_pub.publish(twist)
     
     def state_machine(self):
+        if self.initialize_flag:
+            current_pose = self.get_current_pose()
+            if current_pose:
+                self.initialize_flag = False
+                current_yaw = self.get_current_yaw(current_pose)
+                self.get_logger().info(f"Maze Runner initialized with current pose. yaw: {math.degrees(current_yaw):.2f}°")
+            else:
+                self.get_logger().info("Waiting for initial pose...")
+                return
+
         current_pose = self.get_current_pose()
         self.get_logger().info(f"Current yaw: {self.get_current_yaw(current_pose)}")
         if not current_pose:
@@ -202,7 +222,7 @@ class MazeRunner(Node):
         if self.state == "go_straight":
             # Drive forward with constant speed
             twist = Twist()
-            twist.linear.x = 0.15  # m/s forward
+            twist.linear.x = 0.12  # m/s forward
             twist.angular.z = 0.0
             self.cmd_vel_pub.publish(twist)
             
