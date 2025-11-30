@@ -1,0 +1,231 @@
+#!/usr/bin/env python3
+
+import rclpy
+from rclpy.node import Node
+from geometry_msgs.msg import PoseStamped, PoseWithCovarianceStamped, Twist
+from std_msgs.msg import String
+from tf2_ros import TransformListener, Buffer
+import tf2_geometry_msgs
+import math
+import json
+from rclpy.qos import QoSProfile, QoSHistoryPolicy, QoSReliabilityPolicy, QoSDurabilityPolicy
+
+
+class MazeRunner(Node):
+    def __init__(self):
+        super().__init__('maze_runner')
+        
+        # Publisher: direct velocity commands instead of goal poses
+        self.cmd_vel_pub = self.create_publisher(Twist, '/cmd_vel', 10)
+
+        # Keep sign classification subscriber
+        self.sign_subscriber = self.create_subscription(
+            String, '/sign_classification', self.sign_callback, 10)
+
+        # TF for current pose / yaw
+        qos = QoSProfile(
+            history=QoSHistoryPolicy.KEEP_LAST,
+            depth=1,
+            reliability=QoSReliabilityPolicy.RELIABLE,
+            durability=QoSDurabilityPolicy.TRANSIENT_LOCAL
+        )
+
+        self.tf_buffer = Buffer()
+        self.tf_listener = TransformListener(self.tf_buffer, self)
+        
+        # State machine
+        self.state = "go_straight"
+        self.current_pose = None
+
+        # Sign handling
+        self.sign_results = []
+        self.confirmed_sign = None
+
+        # Turning targets
+        self.target_angle = 0.0
+        self.turning_complete = False
+
+        # Stop timing (how long to stay stopped before turning)
+        self.stop_cycles = 0
+        self.stop_duration_cycles = 10   # 10 * 0.2 s = 2 seconds
+
+        # Timer at 5 Hz
+        self.timer = self.create_timer(0.2, self.state_machine)
+        
+    def get_current_pose(self):
+        try:
+            transform = self.tf_buffer.lookup_transform(
+                'odom',
+                'base_footprint',
+                time=rclpy.time.Time(),
+            )
+
+            pose = PoseStamped()
+            pose.header.frame_id = 'map'
+            pose.header.stamp = self.get_clock().now().to_msg()
+
+            pose.pose.position.x = transform.transform.translation.x
+            pose.pose.position.y = transform.transform.translation.y
+            pose.pose.position.z = transform.transform.translation.z
+            pose.pose.orientation = transform.transform.rotation
+
+            return pose
+
+        except Exception as e:
+            self.get_logger().warn(f"TF lookup failed: {e}")
+            return None
+    
+    def get_current_yaw(self, pose):
+        q = pose.pose.orientation
+        return math.atan2(2.0*(q.w*q.z + q.x*q.y), 1.0-2.0*(q.y*q.y + q.z*q.z))
+    
+    def sign_callback(self, msg):
+        try:
+            data = json.loads(msg.data)
+            self.sign_results.append(data)
+            if len(self.sign_results) > 10:
+                self.sign_results.pop(0)
+        except Exception:
+            pass
+    
+    def check_sign_confirmation(self):
+        if len(self.sign_results) < 10:
+            return None
+        
+        recent_results = self.sign_results[-10:]
+        valid_results = [
+            r for r in recent_results
+            if r.get('class_id', 0) != 0 and r.get('confidence', 0) > 0.8
+        ]
+        
+        if len(valid_results) >= 10:
+            class_counts = {}
+            for result in valid_results:
+                class_id = result['class_id']
+                class_counts[class_id] = class_counts.get(class_id, 0) + 1
+            
+            if class_counts:
+                most_common_class = max(class_counts.items(), key=lambda x: x[1])
+                if most_common_class[1] >= 5:
+                    return most_common_class[0]
+        return None
+    
+    def execute_turn(self, target_angle):
+        current_pose = self.get_current_pose()
+        if not current_pose:
+            return
+        
+        current_yaw = self.get_current_yaw(current_pose)
+        
+        # Normalize angle difference to [-pi, pi]
+        angle_diff = target_angle - current_yaw
+        while angle_diff > math.pi:
+            angle_diff -= 2 * math.pi
+        while angle_diff < -math.pi:
+            angle_diff += 2 * math.pi
+        
+        # If close enough to target angle (within 5 degrees), stop turning
+        if abs(angle_diff) <= math.radians(5):
+            self.turning_complete = True
+            stop_twist = Twist()
+            self.cmd_vel_pub.publish(stop_twist)
+            return
+        
+        # Simple P-controller for angular velocity
+        k_angular = 1.0
+        angular_z = k_angular * angle_diff
+
+        # Limit max angular speed
+        max_ang_speed = 0.6  # rad/s
+        angular_z = max(-max_ang_speed, min(max_ang_speed, angular_z))
+
+        twist = Twist()
+        twist.linear.x = 0.0
+        twist.angular.z = angular_z
+        self.cmd_vel_pub.publish(twist)
+    
+    def state_machine(self):
+        current_pose = self.get_current_pose()
+        if not current_pose:
+            print("Waiting for current pose...")
+            return
+        
+        if self.state == "go_straight":
+            # Drive forward with constant speed
+            twist = Twist()
+            twist.linear.x = 0.15  # m/s forward
+            twist.angular.z = 0.0
+            self.cmd_vel_pub.publish(twist)
+            
+            # Check for confirmed sign
+            confirmed_sign = self.check_sign_confirmation()
+            if confirmed_sign:
+                self.confirmed_sign = confirmed_sign
+                self.get_logger().info(
+                    f"State transition: go_straight -> stop (detected sign: {confirmed_sign})"
+                )
+                self.state = "stop"
+                self.sign_results.clear()
+                self.stop_cycles = 0
+        
+        elif self.state == "stop":
+            # Send zero velocity to stop the robot
+            twist = Twist()
+            self.cmd_vel_pub.publish(twist)
+            self.stop_cycles += 1
+
+            # After staying stopped for some time, decide what to do
+            if self.stop_cycles >= self.stop_duration_cycles:
+                current_yaw = self.get_current_yaw(current_pose)
+
+                if self.confirmed_sign == 1:  # Left
+                    self.target_angle = current_yaw + math.radians(90)
+                elif self.confirmed_sign == 2:  # Right
+                    self.target_angle = current_yaw + math.radians(-90)
+                elif self.confirmed_sign == 3:  # TurnAround
+                    self.target_angle = current_yaw + math.radians(180)
+                elif self.confirmed_sign == 4:  # Stop (treat as turn-around or just stay)
+                    self.target_angle = current_yaw + math.radians(180)
+                elif self.confirmed_sign == 5:  # Goal
+                    self.get_logger().info("Reached Goal! Staying idle.")
+                    self.state = "idle"
+                    return
+
+                if self.confirmed_sign in [1, 2, 3, 4]:
+                    self.turning_complete = False
+                    self.get_logger().info(
+                        f"State transition: stop -> turning "
+                        f"(angle: {math.degrees(self.target_angle):.1f}°)"
+                    )
+                    self.state = "turning"
+        
+        elif self.state == "turning":
+            if not self.turning_complete:
+                self.execute_turn(self.target_angle)
+            else:
+                # Ensure robot is fully stopped after completing the turn
+                twist = Twist()
+                self.cmd_vel_pub.publish(twist)
+
+                self.get_logger().info(
+                    "State transition: turning -> go_straight (turn completed)"
+                )
+                self.state = "go_straight"
+                self.confirmed_sign = None
+
+        elif self.state == "idle":
+            # Goal reached: keep robot stopped
+            twist = Twist()
+            self.cmd_vel_pub.publish(twist)
+            # No state transition
+
+
+def main(args=None):
+    rclpy.init(args=args)
+    maze_runner = MazeRunner()
+    rclpy.spin(maze_runner)
+    maze_runner.destroy_node()
+    rclpy.shutdown()
+
+if __name__ == '__main__':
+    main()
